@@ -297,20 +297,30 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
     Reader r{data, len};
     if (type == RELAY_REGISTER) {
         const auto room = validRelayRoom(r.str());
-        if (room.empty() || (rooms_.contains(room) && rooms_[room].hostSock >= 0)) {
+        std::string hostName = r.str();
+        const std::string password = r.str();
+        const int maxPlayers = std::clamp(int(r.u8()), 2, 8);
+        if (!r.ok || room.empty() || (rooms_.contains(room) && rooms_[room].hostSock >= 0)) {
             static const char message[] = "Room unavailable";
             conn.closing = true;
             queue(conn, RELAY_ERROR, reinterpret_cast<const uint8_t*>(message), sizeof(message) - 1);
             return;
         }
+        if (hostName.empty()) hostName = "Host";
         conn.role = 1; conn.room = room;
-        rooms_[room].hostSock = conn.sock;
+        auto& registered = rooms_[room];
+        registered.hostSock = conn.sock;
+        registered.hostName = hostName;
+        registered.password = password;
+        registered.maxPlayers = maxPlayers;
         queue(conn, RELAY_REGISTERED, reinterpret_cast<const uint8_t*>(room.data()), room.size());
         status_ = "Relay room " + room;
     } else if (type == RELAY_JOIN) {
         const auto room = r.str();
+        const std::string password = r.str();
         auto it = rooms_.find(room);
         if (it == rooms_.end() || it->second.hostSock < 0) { conn.closing = true; return; }
+        if (!it->second.password.empty() && it->second.password != password) { conn.closing = true; return; }
         int index = it->second.nextIndex++;
         while (it->second.clients.contains(index)) index = it->second.nextIndex++;
         it->second.clients[index] = conn.sock;
@@ -318,6 +328,20 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         // From here the client connection is a transparent stream of the
         // host's game bytes; no framed control is sent to it.
         conn.raw = true;
+    } else if (type == RELAY_LIST) {
+        std::vector<uint8_t> out;
+        int count = 0;
+        for (const auto& [name, room] : rooms_) if (room.hostSock >= 0) ++count;
+        out.push_back(uint8_t(count<255 ? count : 255));
+        for (const auto& [name, room] : rooms_) {
+            if (room.hostSock < 0 || count-- <= 0) continue;
+            putStr(out, name);
+            putStr(out, room.hostName);
+            out.push_back(room.password.empty() ? 0 : 1);
+            out.push_back(uint8_t(std::min<int>(8, 1 + int(room.clients.size()))));
+            out.push_back(uint8_t(room.maxPlayers));
+        }
+        queue(conn, RELAY_ROOMS, out.data(), out.size());
     } else if (type == RELAY_DATA) {
         if (conn.role == 1) {
             if (len < 2) return;

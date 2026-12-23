@@ -29,6 +29,8 @@ enum RelayMsg : uint8_t {
     RELAY_ERROR = 5,
     RELAY_DATA = 6,
     RELAY_LEAVE = 7,
+    RELAY_LIST = 8,
+    RELAY_ROOMS = 9,
 };
 class RelayServer {
 public:
@@ -57,6 +59,9 @@ private:
     struct Room {
         int hostSock{-1};
         int nextIndex{1};
+        std::string hostName;
+        std::string password;
+        int maxPlayers{8};
         std::map<int,int> clients;  // client index -> socket
     };
     int listenSock_{-1};
