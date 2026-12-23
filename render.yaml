@@ -3,6 +3,6 @@ services:
     name: battle-realms-relay
     runtime: docker
     plan: free
-    region: oregon
+    region: singapore
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
