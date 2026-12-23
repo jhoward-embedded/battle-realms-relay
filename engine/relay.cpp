@@ -321,8 +321,12 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         auto it = rooms_.find(room);
         if (it == rooms_.end() || it->second.hostSock < 0) { conn.closing = true; return; }
         if (!it->second.password.empty() && it->second.password != password) { conn.closing = true; return; }
-        int index = it->second.nextIndex++;
-        while (it->second.clients.contains(index)) index = it->second.nextIndex++;
+        // Client indices travel to the host as a single byte, so the counter
+        // must stay in 1..255 and reuse freed indices instead of growing.
+        int index = it->second.nextIndex;
+        for (int tries = 0; tries < 255 && it->second.clients.contains(index); ++tries)
+            index = index % 255 + 1;
+        it->second.nextIndex = index % 255 + 1;
         it->second.clients[index] = conn.sock;
         conn.role = 2; conn.room = room; conn.index = index;
         // From here the client connection is a transparent stream of the
