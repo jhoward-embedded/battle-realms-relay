@@ -447,9 +447,21 @@ void RelayServer::observeGamePacket(Room& room, int peer, uint8_t type, const ui
     if (fromHost) {
         if (type != msgTurnAuthoritative) return;
         room.hostHashes[turn] = hash;
+        if (turn < 16) {
+            std::fprintf(stderr,
+                         "relay_turn id=%llu side=host peer=%d turn=%u hash=%016llx\n",
+                         static_cast<unsigned long long>(room.diagnosticId), peer, turn,
+                         static_cast<unsigned long long>(hash));
+        }
     } else {
         if (type != msgTurnClient) return;
         room.peerHashes[peer][turn] = hash;
+        if (turn < 16) {
+            std::fprintf(stderr,
+                         "relay_turn id=%llu side=peer peer=%d turn=%u hash=%016llx\n",
+                         static_cast<unsigned long long>(room.diagnosticId), peer, turn,
+                         static_cast<unsigned long long>(hash));
+        }
     }
 
     auto hostHash = room.hostHashes.find(turn);
