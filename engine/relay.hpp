@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,7 @@ private:
         std::string room;
         int index{0};
         std::vector<uint8_t> rx, tx;
+        std::vector<uint8_t> gameRx;
         bool raw{};   // client switched to a transparent byte stream after JOINED
         bool closing{};
         bool websocket{};
@@ -64,10 +66,16 @@ private:
         std::string password;
         int maxPlayers{8};
         uint8_t status{0};          // 0 lobby, 1 loading, 2 in match
+        uint64_t diagnosticId{};
+        std::map<uint32_t, uint64_t> hostHashes;
+        std::map<int, std::map<uint32_t, uint64_t>> peerHashes;
+        std::map<int, std::vector<uint8_t>> hostGameRx;
+        std::set<std::pair<int, uint32_t>> loggedMismatches;
         std::map<int,int> clients;  // client index -> socket
     };
     int listenSock_{-1};
     uint16_t port_{};
+    uint64_t nextDiagnosticId_{1};
     std::string status_;
     std::vector<Conn> conns_;
     std::map<std::string, Room> rooms_;
@@ -76,6 +84,10 @@ private:
     void acceptAll();
     void readConn(Conn& conn);
     void handleFrame(Conn& conn, uint8_t type, const uint8_t* data, size_t len);
+    void observeGameTraffic(Room& room, int peer, std::vector<uint8_t>& buffer,
+                            const uint8_t* data, size_t len, bool fromHost);
+    void observeGamePacket(Room& room, int peer, uint8_t type, const uint8_t* data,
+                           size_t len, bool fromHost);
     void queue(Conn& conn, uint8_t type, const uint8_t* data = nullptr, size_t len = 0);
     void queueRaw(Conn& conn, const uint8_t* data, size_t len);
     void drainWebSocket(Conn& conn);

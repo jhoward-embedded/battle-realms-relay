@@ -1,6 +1,7 @@
 #include "relay.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 
@@ -56,6 +57,16 @@ struct Reader {
         return s;
     }
 };
+
+uint32_t readU32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+           (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+uint64_t readU64(const uint8_t* p) {
+    uint64_t value = 0;
+    for (int i = 0; i < 8; ++i) value |= uint64_t(p[i]) << (8 * i);
+    return value;
+}
 }
 
 RelayServer::RelayServer(uint16_t port) {
@@ -146,6 +157,8 @@ void RelayServer::drop(Conn& conn) {
         auto it = rooms_.find(conn.room);
         std::vector<int> clients;
         if (it != rooms_.end()) {
+            std::fprintf(stderr, "relay_room_close id=%llu\n",
+                         static_cast<unsigned long long>(it->second.diagnosticId));
             for (const auto& [index, sock] : it->second.clients) clients.push_back(sock);
             rooms_.erase(it);
         }
@@ -154,7 +167,13 @@ void RelayServer::drop(Conn& conn) {
     } else if (conn.role == 2) {
         auto it = rooms_.find(conn.room);
         if (it != rooms_.end()) {
+            std::fprintf(stderr, "relay_peer_leave id=%llu peer=%d\n",
+                         static_cast<unsigned long long>(it->second.diagnosticId), conn.index);
             it->second.clients.erase(conn.index);
+            it->second.peerHashes.erase(conn.index);
+            it->second.hostGameRx.erase(conn.index);
+            std::erase_if(it->second.loggedMismatches,
+                          [&conn](const auto& mismatch) { return mismatch.first == conn.index; });
             if (auto* hostConn = find(it->second.hostSock)) {
                 const uint8_t index = uint8_t(conn.index);
                 queue(*hostConn, RELAY_LEAVE, &index, 1);
@@ -256,11 +275,15 @@ void RelayServer::readConn(Conn& conn) {
     if (conn.role == 2 && conn.raw) {
         if (!conn.rx.empty()) {
             auto it = rooms_.find(conn.room);
-            if (it != rooms_.end()) if (auto* hostConn = find(it->second.hostSock)) {
-                std::vector<uint8_t> out;
-                out.push_back(uint8_t(conn.index));
-                out.insert(out.end(), conn.rx.begin(), conn.rx.end());
-                queue(*hostConn, RELAY_DATA, out.data(), out.size());
+            if (it != rooms_.end()) {
+                observeGameTraffic(it->second, conn.index, conn.gameRx,
+                                   conn.rx.data(), conn.rx.size(), false);
+                if (auto* hostConn = find(it->second.hostSock)) {
+                    std::vector<uint8_t> out;
+                    out.push_back(uint8_t(conn.index));
+                    out.insert(out.end(), conn.rx.begin(), conn.rx.end());
+                    queue(*hostConn, RELAY_DATA, out.data(), out.size());
+                }
             }
             conn.rx.clear();
         }
@@ -280,11 +303,15 @@ void RelayServer::readConn(Conn& conn) {
         if (conn.role == 2 && conn.raw) {
             if (!conn.rx.empty()) {
                 auto it = rooms_.find(conn.room);
-                if (it != rooms_.end()) if (auto* hostConn = find(it->second.hostSock)) {
-                    std::vector<uint8_t> out;
-                    out.push_back(uint8_t(conn.index));
-                    out.insert(out.end(), conn.rx.begin(), conn.rx.end());
-                    queue(*hostConn, RELAY_DATA, out.data(), out.size());
+                if (it != rooms_.end()) {
+                    observeGameTraffic(it->second, conn.index, conn.gameRx,
+                                       conn.rx.data(), conn.rx.size(), false);
+                    if (auto* hostConn = find(it->second.hostSock)) {
+                        std::vector<uint8_t> out;
+                        out.push_back(uint8_t(conn.index));
+                        out.insert(out.end(), conn.rx.begin(), conn.rx.end());
+                        queue(*hostConn, RELAY_DATA, out.data(), out.size());
+                    }
                 }
                 conn.rx.clear();
             }
@@ -310,9 +337,12 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         conn.role = 1; conn.room = room;
         auto& registered = rooms_[room];
         registered.hostSock = conn.sock;
+        registered.diagnosticId = nextDiagnosticId_++;
         registered.hostName = hostName;
         registered.password = password;
         registered.maxPlayers = maxPlayers;
+        std::fprintf(stderr, "relay_room_open id=%llu\n",
+                     static_cast<unsigned long long>(registered.diagnosticId));
         queue(conn, RELAY_REGISTERED, reinterpret_cast<const uint8_t*>(room.data()), room.size());
         status_ = "Relay room " + room;
     } else if (type == RELAY_JOIN) {
@@ -329,6 +359,8 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         it->second.nextIndex = index % 255 + 1;
         it->second.clients[index] = conn.sock;
         conn.role = 2; conn.room = room; conn.index = index;
+        std::fprintf(stderr, "relay_peer_join id=%llu peer=%d\n",
+                     static_cast<unsigned long long>(it->second.diagnosticId), index);
         // From here the client connection is a transparent stream of the
         // host's game bytes; no framed control is sent to it.
         conn.raw = true;
@@ -337,7 +369,13 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         auto it = rooms_.find(conn.room);
         if (it == rooms_.end()) return;
         const uint8_t status = len >= 1 ? data[0] : 0;
-        it->second.status = status <= 2 ? status : 0;
+        const uint8_t normalized = status <= 2 ? status : 0;
+        if (it->second.status != normalized) {
+            it->second.status = normalized;
+            std::fprintf(stderr, "relay_match_status id=%llu status=%u\n",
+                         static_cast<unsigned long long>(it->second.diagnosticId),
+                         unsigned(normalized));
+        }
     } else if (type == RELAY_LIST) {
         std::vector<std::pair<const std::string*, const Room*>> active;
         for (const auto& [name, room] : rooms_)
@@ -364,6 +402,8 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
             const uint8_t target = data[0];
             auto it = rooms_.find(conn.room);
             if (it == rooms_.end()) return;
+            observeGameTraffic(it->second, target, it->second.hostGameRx[target],
+                               data + 1, len - 1, true);
             auto client = it->second.clients.find(target);
             if (client == it->second.clients.end()) return;
             if (auto* peer = find(client->second)) queueRaw(*peer, data + 1, len - 1);
@@ -378,6 +418,63 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
             }
         }
     }
+}
+
+void RelayServer::observeGameTraffic(Room& room, int peer, std::vector<uint8_t>& buffer,
+                                     const uint8_t* data, size_t len, bool fromHost) {
+    buffer.insert(buffer.end(), data, data + len);
+    while (buffer.size() >= 4) {
+        const uint32_t body = readU32(buffer.data());
+        if (body == 0 || body > (1u << 20)) {
+            buffer.clear();
+            return;
+        }
+        if (buffer.size() < 4 + body) return;
+        observeGamePacket(room, peer, buffer[4], buffer.data() + 5, size_t(body - 1), fromHost);
+        buffer.erase(buffer.begin(), buffer.begin() + std::ptrdiff_t(4 + body));
+    }
+}
+
+void RelayServer::observeGamePacket(Room& room, int peer, uint8_t type, const uint8_t* data,
+                                    size_t len, bool fromHost) {
+    constexpr uint8_t msgTurnClient = 6;
+    constexpr uint8_t msgTurnAuthoritative = 7;
+    constexpr size_t minTurnPayload = 14;
+    if (len < minTurnPayload) return;
+
+    const uint32_t turn = readU32(data);
+    const uint64_t hash = readU64(data + 4);
+    if (fromHost) {
+        if (type != msgTurnAuthoritative) return;
+        room.hostHashes[turn] = hash;
+    } else {
+        if (type != msgTurnClient) return;
+        room.peerHashes[peer][turn] = hash;
+    }
+
+    auto hostHash = room.hostHashes.find(turn);
+    auto peerHashes = room.peerHashes.find(peer);
+    if (hostHash != room.hostHashes.end() && peerHashes != room.peerHashes.end()) {
+        auto peerHash = peerHashes->second.find(turn);
+        if (peerHash != peerHashes->second.end() && hostHash->second != peerHash->second &&
+            room.loggedMismatches.emplace(peer, turn).second) {
+            std::fprintf(stderr,
+                         "relay_desync id=%llu peer=%d turn=%u host_hash=%016llx peer_hash=%016llx\n",
+                         static_cast<unsigned long long>(room.diagnosticId), peer, turn,
+                         static_cast<unsigned long long>(hostHash->second),
+                         static_cast<unsigned long long>(peerHash->second));
+        }
+    }
+
+    auto pruneHashes = [](auto& hashes) {
+        while (hashes.size() > 32) hashes.erase(hashes.begin());
+    };
+    pruneHashes(room.hostHashes);
+    for (auto& [index, hashes] : room.peerHashes) {
+        (void)index;
+        pruneHashes(hashes);
+    }
+    while (room.loggedMismatches.size() > 512) room.loggedMismatches.erase(room.loggedMismatches.begin());
 }
 
 void RelayServer::poll() {

@@ -31,6 +31,16 @@ https://<your-service>.onrender.com/health
 
 every 5-10 minutes.
 
+### Multiplayer diagnostics
+
+Open the Render service's **Logs** view and search for `relay_desync`. The relay
+compares each player's reported turn hash with the host's authoritative hash
+and logs a mismatch with a temporary room diagnostic ID, peer number, turn,
+and both hashes. Nearby `relay_peer_join` lines map peer numbers to the order
+players connected. It does not log room codes, player names, or network
+addresses. These diagnostics are emitted by the deployed service after this
+repository's updated build is live.
+
 ## Connecting
 
 In the game's LAN screen, enter:
