@@ -31,6 +31,7 @@ enum RelayMsg : uint8_t {
     RELAY_LEAVE = 7,
     RELAY_LIST = 8,
     RELAY_ROOMS = 9,
+    RELAY_STATUS = 10,   // host -> relay: 1 byte room status (0 lobby, 1 loading, 2 in match)
 };
 class RelayServer {
 public:
@@ -62,6 +63,7 @@ private:
         std::string hostName;
         std::string password;
         int maxPlayers{8};
+        uint8_t status{0};          // 0 lobby, 1 loading, 2 in match
         std::map<int,int> clients;  // client index -> socket
     };
     int listenSock_{-1};

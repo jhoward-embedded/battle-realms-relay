@@ -332,19 +332,31 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
         // From here the client connection is a transparent stream of the
         // host's game bytes; no framed control is sent to it.
         conn.raw = true;
+    } else if (type == RELAY_STATUS) {
+        if (conn.role != 1) return;
+        auto it = rooms_.find(conn.room);
+        if (it == rooms_.end()) return;
+        const uint8_t status = len >= 1 ? data[0] : 0;
+        it->second.status = status <= 2 ? status : 0;
     } else if (type == RELAY_LIST) {
+        std::vector<std::pair<const std::string*, const Room*>> active;
+        for (const auto& [name, room] : rooms_)
+            if (room.hostSock >= 0) active.push_back({&name, &room});
+        const int count = int(std::min<size_t>(255, active.size()));
         std::vector<uint8_t> out;
-        int count = 0;
-        for (const auto& [name, room] : rooms_) if (room.hostSock >= 0) ++count;
-        out.push_back(uint8_t(count<255 ? count : 255));
-        for (const auto& [name, room] : rooms_) {
-            if (room.hostSock < 0 || count-- <= 0) continue;
-            putStr(out, name);
+        out.push_back(uint8_t(count));
+        for (int i = 0; i < count; ++i) {
+            const auto& entry = active[size_t(i)];
+            const auto& room = *entry.second;
+            putStr(out, *entry.first);
             putStr(out, room.hostName);
             out.push_back(room.password.empty() ? 0 : 1);
             out.push_back(uint8_t(std::min<int>(8, 1 + int(room.clients.size()))));
             out.push_back(uint8_t(room.maxPlayers));
         }
+        // Trailing status bytes: new clients read them, old clients stop after
+        // the room entries and ignore the rest.
+        for (int i = 0; i < count; ++i) out.push_back(active[size_t(i)].second->status);
         queue(conn, RELAY_ROOMS, out.data(), out.size());
     } else if (type == RELAY_DATA) {
         if (conn.role == 1) {
