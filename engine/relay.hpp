@@ -45,6 +45,7 @@ public:
     void poll();
     size_t rooms() const { return rooms_.size(); }
     size_t connections() const;
+    size_t desyncReports() const { return desyncReports_; }
     const std::string& status() const { return status_; }
 private:
     struct Conn {
@@ -69,13 +70,13 @@ private:
         uint64_t diagnosticId{};
         std::map<uint32_t, uint64_t> hostHashes;
         std::map<int, std::map<uint32_t, uint64_t>> peerHashes;
-        std::map<int, std::vector<uint8_t>> hostGameRx;
         std::set<std::pair<int, uint32_t>> loggedMismatches;
         std::map<int,int> clients;  // client index -> socket
     };
     int listenSock_{-1};
     uint16_t port_{};
     uint64_t nextDiagnosticId_{1};
+    size_t desyncReports_{};
     std::string status_;
     std::vector<Conn> conns_;
     std::map<std::string, Room> rooms_;

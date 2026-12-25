@@ -171,7 +171,6 @@ void RelayServer::drop(Conn& conn) {
                          static_cast<unsigned long long>(it->second.diagnosticId), conn.index);
             it->second.clients.erase(conn.index);
             it->second.peerHashes.erase(conn.index);
-            it->second.hostGameRx.erase(conn.index);
             std::erase_if(it->second.loggedMismatches,
                           [&conn](const auto& mismatch) { return mismatch.first == conn.index; });
             if (auto* hostConn = find(it->second.hostSock)) {
@@ -402,7 +401,8 @@ void RelayServer::handleFrame(Conn& conn, uint8_t type, const uint8_t* data, siz
             const uint8_t target = data[0];
             auto it = rooms_.find(conn.room);
             if (it == rooms_.end()) return;
-            observeGameTraffic(it->second, target, it->second.hostGameRx[target],
+            std::vector<uint8_t> diagnosticBuffer;
+            observeGameTraffic(it->second, target, diagnosticBuffer,
                                data + 1, len - 1, true);
             auto client = it->second.clients.find(target);
             if (client == it->second.clients.end()) return;
@@ -439,8 +439,7 @@ void RelayServer::observeGamePacket(Room& room, int peer, uint8_t type, const ui
                                     size_t len, bool fromHost) {
     constexpr uint8_t msgTurnClient = 6;
     constexpr uint8_t msgTurnAuthoritative = 7;
-    constexpr size_t minTurnPayload = 14;
-    if (len < minTurnPayload) return;
+    if (len < 12) return;
 
     const uint32_t turn = readU32(data);
     const uint64_t hash = readU64(data + 4);
@@ -470,6 +469,7 @@ void RelayServer::observeGamePacket(Room& room, int peer, uint8_t type, const ui
         auto peerHash = peerHashes->second.find(turn);
         if (peerHash != peerHashes->second.end() && hostHash->second != peerHash->second &&
             room.loggedMismatches.emplace(peer, turn).second) {
+            ++desyncReports_;
             std::fprintf(stderr,
                          "relay_desync id=%llu peer=%d turn=%u host_hash=%016llx peer_hash=%016llx\n",
                          static_cast<unsigned long long>(room.diagnosticId), peer, turn,
